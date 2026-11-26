@@ -17,6 +17,12 @@
   相对误差 < 5%  → 尺度可信，可以是简历数字（注明「卷尺真值 n 帧」）
   5%-15%         → 只够内部调试，别写简历
   > 15%          → 3D 目标点尺度有问题，先查 world landmarks / 标定
+
+两个必须记住的口径:
+  1) 卷尺量的是「镜头 → 手腕（腕关节点 0）」的直线距离，不是到手心。量手心会
+     系统性多几厘米，误差直接吃掉 5% 的判读区间。
+  2) 没给 --calib 时内参是 0.87*W 估算的，这种情况下无论百分比多好看，都不能
+     当简历数字。要写简历先跑 scripts/capture_calibrate.py 拿真实 K。
 """
 import argparse
 import json
@@ -40,14 +46,15 @@ def imread_unicode(path):
 
 
 def load_K(path, w, h):
+    """返回 (K, 是否来自标定文件)。估算内参的尺度不可信，判读时必须区别对待。"""
     if path and Path(path).exists():
         with open(path, encoding="utf-8") as f:
             c = json.load(f)
         K = np.array([[c["fx"], 0, c["cx"]], [0, c["fy"], c["cy"]], [0, 0, 1]], np.float64)
         print(f"[calib] {path}")
-        return K
-    print("[calib] ⚠ 无标定文件，用 0.87*W 估算内参，误差会明显偏大")
-    return np.array([[0.87 * w, 0, w / 2], [0, 0.87 * w, h / 2], [0, 0, 1]], np.float64)
+        return K, True
+    print("[calib] ⚠ 无标定文件，用 0.87*W 估算内参；这个内参下量出的尺度不能当简历数字")
+    return np.array([[0.87 * w, 0, w / 2], [0, 0.87 * w, h / 2], [0, 0, 1]], np.float64), False
 
 
 def measure(frame, detector, solver):
@@ -63,17 +70,19 @@ def measure(frame, detector, solver):
             "mode": "world" if world is not None else "template"}
 
 
-def report(samples, truth_mm):
+def report(samples, truth_mm, calibrated):
     z = np.array([s["wrist_z"] for s in samples])
     rmse = np.array([s["rmse"] for s in samples])
     med = float(np.median(z))
-    print(f"\n=== n={len(samples)} 帧 | 目标点={samples[0]['mode']} ===")
+    print(f"\n=== n={len(samples)} 帧 | 目标点={samples[0]['mode']} | 内参={'标定文件' if calibrated else '0.87*W 估算'} ===")
     print(f"手腕深度 中位数 {med:.1f} mm | P5 {np.percentile(z,5):.1f} | P95 {np.percentile(z,95):.1f}")
     print(f"重投影 RMSE 中位数 {np.median(rmse):.2f} px")
     if truth_mm:
         err = abs(med - truth_mm) / truth_mm * 100
         print(f"卷尺真值 {truth_mm} mm | 相对误差 {err:.1f}%", end="  ")
-        if err < 5:
+        if not calibrated:
+            print("→ 内参估算，无论百分比多少都不能写简历；先跑 capture_calibrate.py")
+        elif err < 5:
             print("→ 尺度可信，可写简历（注明真值来源与帧数）")
         elif err < 15:
             print("→ 只够内部调试")
@@ -100,12 +109,13 @@ def main():
             print("读不到图片")
             return 1
         h, w = img.shape[:2]
-        solver = HandPoseSolver(load_K(args.calib, w, h))
+        K, calibrated = load_K(args.calib, w, h)
+        solver = HandPoseSolver(K)
         m = measure(img, detector, solver)
         if not m:
             print("未检测到手，或 PnP 失败（拿固定模板配真实手时很常见）")
             return 1
-        report([m], args.truth_mm)
+        report([m], args.truth_mm, calibrated)
         return 0
 
     cap = cv2.VideoCapture(args.camera)
@@ -117,7 +127,8 @@ def main():
         print("读不到画面")
         return 1
     h, w = frame.shape[:2]
-    solver = HandPoseSolver(load_K(args.calib, w, h))
+    K, calibrated = load_K(args.calib, w, h)
+    solver = HandPoseSolver(K)
     samples = []
     print(f"把手放到卷尺量好的位置，按 s 采样（目标 {args.frames} 帧），q 退出")
     while cap.isOpened():
@@ -137,7 +148,7 @@ def main():
     cap.release()
     cv2.destroyAllWindows()
     if samples:
-        report(samples, args.truth_mm)
+        report(samples, args.truth_mm, calibrated)
     return 0
 
 
