@@ -8,3 +8,6 @@ venv/
 .vscode/
 *.mp4
 *.avi
+cpp/build/
+cpp/*.exe
+cpp/*.o

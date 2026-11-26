@@ -89,11 +89,12 @@ hand3d/
 │   ├── demo_live.py          # 实时Demo（需摄像头，默认 world landmarks）
 │   ├── verify_real_hand.py   # 真手距离校验（卷尺真值 → 尺度误差）
 │   └── demo_mouse.py         # 虚拟鼠标应用（需摄像头）
-├── cpp/                      # C++ PnP 后端（可选；本机缺 MSVC/OpenCV，未编译验证）
-│   ├── hand3d_pnp.cpp        # 读 2D 点 → rvec/tvec/rmse/耗时，--bench 出 P50/P95
+├── cpp/                      # C++ PnP 后端（两版：pure 已编译验证 / OpenCV 版待工具链）
+│   ├── hand3d_pnp_pure.cpp   # 零依赖实现：DLT → 极分解 → LM → 剔点，已与 golden 对账一致
+│   ├── hand3d_pnp.cpp        # OpenCV 实现（EPNP → RANSAC → LM），本机未编译
 │   ├── CMakeLists.txt
 │   ├── data/                 # hand_model.csv / img_points.csv / golden.json
-│   └── tools/                # gen_model / gen_golden / compare（C++ 与 Python 对账）
+│   └── tools/                # export_model / gen_golden / compare（C++ 与 Python 对账）
 └── requirements.txt
 ```
 
@@ -132,6 +133,7 @@ python scripts/demo_mouse.py --calib data/calibration.json
 4. **3D 模板**：工程近似手型决定 PnP 精度上限，进阶可换 MANO 参数化模型。
 5. **手势**：卷曲度 curl=|tip-mcp|/|pip-mcp| 在 3D 空间双峰分布（伸≈2.2 / 弯≈0.4），规则分类零训练可解释；滞回双阈值 + 时序投票是事件检测防抖的通用范式（阈值检测类问题都能复用）。
 6. **部署分层**：后处理（PnP+滤波+手势）P95 仅 0.23ms，瓶颈在模型推理（CPU 8-15ms）→ 优化优先级 TensorRT/ONNX > C++ 重写；RANSAC 开销 ×6 但绝对值 0.1ms，仅在嵌入式裁剪时考虑动态关闭。
+7. **C++ 双实现**：`cpp/hand3d_pnp_pure.cpp` 零依赖（自己写 12×12 Jacobi 特征分解 + 极分解 + LM），同一组 21 点与 Python 解一致到 5 位小数（0.220mm / 0.117° / 0.547px），单帧 total P50 0.221ms；比 OpenCV 版慢一倍，代价在数值雅可比，不是实现错误。
 
 ## 部署路径（阶段 6）
 
