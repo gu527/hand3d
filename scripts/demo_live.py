@@ -50,8 +50,8 @@ def main():
         K, dist = calib.K, calib.dist
         print(f"[demo] 已加载标定: rms={calib.rms:.3f}px")
     else:
-        K, dist = default_K(w, None)
-        print("[demo] ⚠ 未找到标定文件，使用默认内参（精度下降）")
+        K, dist = default_K(w, h), None
+        print("[demo] ⚠ 未找到标定文件，使用默认内参（精度下降，t 只能做相对比较）")
 
     detector = HandKeypointDetector()
     solver = HandPoseSolver(K, dist)
@@ -64,8 +64,9 @@ def main():
             break
 
         pts2d, score = detector.detect(frame)
+        world = detector.last_world  # 21x3 mm；None 时退回固定模板
         if pts2d is not None:
-            R, t, pts3d = solver.solve(pts2d, use_ransac=True)
+            R, t, pts3d = solver.solve(pts2d, use_ransac=True, world3d=world)
             if pts3d is not None:
                 pts3d_s = smoother(pts3d)  # 对 3D 坐标滤波（单位 mm）
                 # 2D 可视化
@@ -77,15 +78,19 @@ def main():
                              (80, 220, 80), 2)
                 # HUD: 关键 3D 指标
                 hud = [
+                    f"mode: {'world' if world is not None else 'template'}",
                     f"hand depth (wrist): {pts3d_s[0, 2]:.0f} mm",
                     f"index tip XYZ: ({pts3d_s[8, 0]:.0f}, {pts3d_s[8, 1]:.0f}, {pts3d_s[8, 2]:.0f}) mm",
-                    f"reproj err: {solver.reprojection_error(R, t, pts2d):.1f} px",
+                    f"reproj err: {solver.reprojection_error(R, t, pts2d, world):.1f} px",
                 ]
                 for k, txt in enumerate(hud):
                     cv2.putText(frame, txt, (10, 25 + 25 * k),
                                 cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 3)
                     cv2.putText(frame, txt, (10, 25 + 25 * k),
                                 cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1)
+            else:
+                cv2.putText(frame, "PnP failed", (10, 25),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
         else:
             smoother.reset()  # 丢手时重置滤波器，避免回填拖影
 

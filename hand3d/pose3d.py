@@ -26,12 +26,19 @@ class HandPoseSolver:
         self.K = np.asarray(K, dtype=np.float64)
         self.dist = np.asarray(dist, dtype=np.float64) if dist is not None else None
 
-    def solve(self, points2d, use_ransac=False):
+    def solve(self, points2d, use_ransac=False, world3d=None):
         """解算手部位姿。
 
         Args:
             points2d: (21, 2) 像素坐标（已去畸变后的图像坐标）
             use_ransac: 生产环境建议 True（抗关键点误检）
+            world3d: 可选，(21, 3) 手部局部 3D 点（mm）。传 MediaPipe 的
+                world landmarks 时，3D 目标点与 2D 检测来自同一次推理，
+                个体手型自洽；不传则退回固定模板 HAND_LANDMARKS_3D。
+
+                为什么需要它: 固定模板是「平均手」，腕到中指指尖只有 117.7mm
+                （成人实际 180-200mm），且拇指方位与真实手差很多。拿它配真实手，
+                重投影残差可达 100+ px，RANSAC 一个内点都找不到 —— 位姿直接解不出。
 
         Returns:
             (R, t, points3d_cam): 旋转矩阵 3x3、平移 (3,)、
@@ -41,29 +48,40 @@ class HandPoseSolver:
         if pts2d.shape[0] != 21:
             raise ValueError(f"需要 21 个关键点，收到 {pts2d.shape[0]}")
 
+        obj = HAND_LANDMARKS_3D if world3d is None else np.asarray(world3d, dtype=np.float64).reshape(-1, 3)
+        if obj.shape[0] != 21:
+            raise ValueError(f"3D 点需要 21 个，收到 {obj.shape[0]}")
+
         flags = cv2.SOLVEPNP_SQPNP  # 近共面点集首选
         if use_ransac:
             ok, rvec, tvec, inliers = cv2.solvePnPRansac(
-                HAND_LANDMARKS_3D, pts2d, self.K, self.dist,
+                obj, pts2d, self.K, self.dist,
                 flags=flags, reprojectionError=4.0, confidence=0.99,
             )
         else:
             ok, rvec, tvec = cv2.solvePnP(
-                HAND_LANDMARKS_3D, pts2d, self.K, self.dist, flags=flags
+                obj, pts2d, self.K, self.dist, flags=flags
             )
         if not ok:
             return None, None, None
 
+        # SQPNP 是闭式解，最小化代数误差；再用 LM 在重投影误差上收敛几步
+        try:
+            rvec, tvec = cv2.solvePnPRefineLM(obj, pts2d, self.K, self.dist, rvec, tvec)
+        except cv2.error:
+            pass
+
         R, _ = cv2.Rodrigues(rvec)
         t = tvec.ravel()
-        pts3d_cam = (R @ HAND_LANDMARKS_3D.T).T + t
+        pts3d_cam = (R @ obj.T).T + t
         return R, t, pts3d_cam
 
-    def reprojection_error(self, R, t, points2d):
+    def reprojection_error(self, R, t, points2d, obj3d=None):
         """解算质量自检: 反投影误差（px）。>3px 说明模板或关键点有问题。"""
         pts2d = np.asarray(points2d, dtype=np.float64).reshape(-1, 2)
+        obj = HAND_LANDMARKS_3D if obj3d is None else np.asarray(obj3d, dtype=np.float64).reshape(-1, 3)
         rvec, _ = cv2.Rodrigues(R)
-        proj, _ = cv2.projectPoints(HAND_LANDMARKS_3D, rvec, t, self.K, self.dist)
+        proj, _ = cv2.projectPoints(obj, rvec, t, self.K, self.dist)
         return float(np.mean(np.linalg.norm(proj.reshape(-1, 2) - pts2d, axis=1)))
 
     # ------------------------------------------------------------------

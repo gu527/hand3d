@@ -29,6 +29,7 @@ class HandKeypointDetector:
                 "实时 Demo 请在 Python 3.10-3.12 环境: pip install mediapipe"
             )
         self.max_hands = max_hands
+        self.last_world = None  # 最近一帧的 21 点手部局部 3D（mm），无手时为 None
         self._hands = mp.solutions.hands.Hands(
             static_image_mode=False,
             max_num_hands=max_hands,
@@ -47,6 +48,7 @@ class HandKeypointDetector:
         rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
         res = self._hands.process(rgb)
         if not res.multi_hand_landmarks:
+            self.last_world = None
             return None, 0.0
 
         lm = res.multi_hand_landmarks[0].landmark
@@ -54,6 +56,14 @@ class HandKeypointDetector:
         points2d = np.array([[p.x * w, p.y * h] for p in lm], dtype=np.float64)
         scores = np.array([p.visibility if hasattr(p, "visibility") else 1.0
                            for p in lm], dtype=np.float64)
+
+        # world landmarks: 同一次推理给出的手部局部 3D（米），乘 1000 转 mm。
+        # 这是 PnP 最合适的 3D 目标点：与 2D 检测来自同一模型，个体手型自洽。
+        if res.multi_hand_world_landmarks:
+            wl = res.multi_hand_world_landmarks[0].landmark
+            self.last_world = np.array([[p.x, p.y, p.z] for p in wl], dtype=np.float64) * 1000.0
+        else:
+            self.last_world = None
         return points2d, float(np.mean(scores))
 
     def close(self):

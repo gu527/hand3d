@@ -14,13 +14,15 @@ RGB 相机 ──> 相机标定(张正友) ──> MediaPipe 21 关键点 ──
 
 ## 已验证结果（合成数据自检，2026-09-21 实测）
 
+> **口径说明**：下面这张表除「延迟基准」外全部是合成数据自检——投影和求解用同一个 3D 模板，尺度天然自洽。它证明的是**解算实现没写错**，不是真手上的精度。真手数字用 `scripts/verify_real_hand.py` 配卷尺真值得到，目前还没有。
+
 | 模块 | 指标 | 验收线 | 实测 | 结果 |
 |---|---|---|---|---|
 | 相机标定 | 重投影误差 RMS | < 0.5 px | **0.208 px** | ✅ |
 | 相机标定 | fx 恢复误差 (真值1400) | < 2 px | **0.070 px** | ✅ |
 | 相机标定 | fy 恢复误差 | < 2 px | **0.161 px** | ✅ |
-| solvePnP | 位置误差均值 (噪声1px) | < 5 mm | **0.51 mm** | ✅ |
-| solvePnP | 旋转误差均值 | < 2° | **0.32°** | ✅ |
+| solvePnP | 位置误差均值 (噪声1px) | < 5 mm | **0.51 mm** | ✅ 合成 |
+| solvePnP | 旋转误差均值 | < 2° | **0.32°** | ✅ 合成 |
 | 时序滤波 | 静止抖动抑制 (σ=3px) | > 60% | **61% (One Euro)** | ✅ |
 | 时序滤波 | 阶跃收敛延迟 | < 0.5 s | **0.27 s (8帧)** | ✅ |
 | 手势分类 | 合成姿态识别 (7 类) | 7/7 | **7/7** (five/fist/point/two/three/four/ok) | ✅ |
@@ -38,6 +40,32 @@ RGB 相机 ──> 相机标定(张正友) ──> MediaPipe 21 关键点 ──
 | 300 | 1.68 px | ↓45% | 57 帧 (1.90s) |
 
 工程结论：单点跟踪场景 One Euro Filter 全面占优（61% 抑制 + 0.27s 收敛），卡尔曼保留用于后续 RGB-D 多传感器融合扩展。
+
+## 3D 目标点：world landmarks vs 固定模板（真机实测证据）
+
+`hand_model.py` 里的固定模板是「平均手」：腕→中指指尖只有 **117.7 mm**（成人实际 180-200 mm），拇指方位也与真实手差得多。拿它配真实手，实测（2026-11-27，静态手图）：
+
+| 做法 | 结果 |
+|---|---|
+| 固定模板 + SQPNP + RANSAC(4px) | **解不出**（找不到内点，返回 None） |
+| 固定模板 + SQPNP（无 RANSAC 硬解） | t.z = 108.5 mm，重投影 **113.8 px** |
+| MediaPipe world landmarks + SQPNP + LM | t.z = 153.2 mm，重投影 **22.3 px**（素材是 stock 图，真手会更低） |
+
+所以 `pose3d.HandPoseSolver.solve()` 现在支持 `world3d=` 参数：传 world landmarks 就用它当 3D 目标点，不传才退回固定模板。`demo_live.py` 默认走 world landmarks，HUD 第一行会显示当前模式。固定模板保留，用于合成自检和对照实验。
+
+代价要说清楚：world landmarks 的尺度是 MediaPipe 用固定手尺寸先验估出来的，所以它的 **t 的绝对值不保证是真毫米**，只能做帧间相对比较；要绝对尺度，还得靠标定 + 外部真值。
+
+## 真手验证：怎么拿到一个能写简历的数字
+
+```bash
+# 1) 卷尺量相机镜头到手心的距离 d，建议 400 mm
+# 2) 手放到那个位置，张平，别倾斜
+python scripts/verify_real_hand.py --camera 0 --truth-mm 400
+# 3) 按 s 采样 30 帧，看输出
+```
+
+判读：相对误差 < 5% → 尺度可信，可写简历（注明「卷尺真值 n 帧」）；5–15% → 只够内部调试；> 15% → 先查内参与 3D 目标点。
+没标定文件时脚本会用 0.87*W 估算内参，那种结果不能当简历数字。
 
 ## 目录结构
 
@@ -58,8 +86,14 @@ hand3d/
 │   ├── test_gestures.py      # 验证4: 手势分类（无需摄像头）
 │   ├── benchmark.py          # 验证5: 延迟基准（无需摄像头）
 │   ├── capture_calibrate.py  # 真实标定采集（需摄像头+棋盘格）
-│   ├── demo_live.py          # 实时Demo（需摄像头）
+│   ├── demo_live.py          # 实时Demo（需摄像头，默认 world landmarks）
+│   ├── verify_real_hand.py   # 真手距离校验（卷尺真值 → 尺度误差）
 │   └── demo_mouse.py         # 虚拟鼠标应用（需摄像头）
+├── cpp/                      # C++ PnP 后端（可选；本机缺 MSVC/OpenCV，未编译验证）
+│   ├── hand3d_pnp.cpp        # 读 2D 点 → rvec/tvec/rmse/耗时，--bench 出 P50/P95
+│   ├── CMakeLists.txt
+│   ├── data/                 # hand_model.csv / img_points.csv / golden.json
+│   └── tools/                # gen_model / gen_golden / compare（C++ 与 Python 对账）
 └── requirements.txt
 ```
 
