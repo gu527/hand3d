@@ -11,3 +11,5 @@ venv/
 cpp/build/
 cpp/*.exe
 cpp/*.o
+data/calib_frames/
+data/calibration.json
