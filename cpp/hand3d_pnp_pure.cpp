@@ -30,6 +30,7 @@
 
 // ===== 相机内参（与 data/golden.json 一致，可用 --fx/--fy/--cx/--cy 覆盖） =====
 static double g_fx = 520.0, g_fy = 520.0, g_cx = 320.0, g_cy = 240.0;
+static bool g_debug = false;  // 由 main 读一次环境变量，避免在热循环里反复 getenv
 
 // ===== 21 点手部模板 (mm)，与 hand3d/hand_model.py 的 HAND_LANDMARKS_3D 一致 =====
 static const double HAND_MODEL[21][3] = {
@@ -363,14 +364,17 @@ static double lm_refine(const std::vector<Vec3>& obj, const std::vector<Vec2>& i
         double new_cost = rmse_of(obj, Rn, tn, img);
 
         if (new_cost < cost) {
+            // 相对改进已经小到没有意义就停：否则会一路做无用的拒绝步，把 lambda 乘到 1e6 才退出
+            double rel = (cost - new_cost) / (cost > 0.0 ? cost : 1.0);
             rvec = rn; tvec = tn;
             std::memcpy(R, Rn, sizeof(M3));
             cost = new_cost;
             lambda = std::max(lambda / 3.0, 1e-9);
-            if (getenv("HAND3D_DEBUG")) std::fprintf(stderr, "[lm] it=%d cost=%.4f lambda=%.3g\n", it, cost, lambda);
+            if (g_debug) std::fprintf(stderr, "[lm] it=%d cost=%.4f rel=%.2e lambda=%.3g\n", it, cost, rel, lambda);
+            if (rel < 1e-10) break;
         } else {
             lambda *= 5.0;
-            if (getenv("HAND3D_DEBUG")) std::fprintf(stderr, "[lm] it=%d rej cost=%.4f lambda=%.3g\n", it, cost, lambda);
+            if (g_debug) std::fprintf(stderr, "[lm] it=%d rej cost=%.4f lambda=%.3g\n", it, cost, lambda);
             if (lambda > 1e6) break;
         }
     }
@@ -386,12 +390,13 @@ struct Pose {
     double rmse;
     double inlier_rmse;
     int inliers;
-    double solve_us, refine_us;
+    double solve_us, refine_us, total_us;
 };
 
 static Pose solve(const std::vector<Vec3>& obj, const std::vector<Vec2>& img, bool use_outlier_reject) {
     Pose p;
-    double t0 = now_us();
+    double t_all = now_us();  // 整帧计时起点：DLT + LM + 剔点重解全算进来
+    double t0 = t_all;
 
     M3 R;
     Vec3 t, rvec;
@@ -446,6 +451,7 @@ static Pose solve(const std::vector<Vec3>& obj, const std::vector<Vec2>& img, bo
         else
             p.inlier_rmse = p.rmse;
     }
+    p.total_us = now_us() - t_all;
     return p;
 }
 
@@ -508,6 +514,9 @@ int main(int argc, char** argv) {
     std::string model_path;
     int bench = 0;
 
+    const char* dbg = std::getenv("HAND3D_DEBUG");
+    g_debug = (dbg != 0 && dbg[0] != '\0');
+
     for (int i = 1; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--points") && i + 1 < argc) points_path = argv[++i];
         else if (!std::strcmp(argv[i], "--model") && i + 1 < argc) model_path = argv[++i];
@@ -541,10 +550,11 @@ int main(int argc, char** argv) {
     }
     std::printf("{\"rvec\": [%.6f, %.6f, %.6f], \"tvec\": [%.3f, %.3f, %.3f], "
                 "\"reproj_rmse_px\": %.3f, \"inlier_rmse_px\": %.3f, \"inliers\": %d, "
-                "\"solve_ms\": %.4f, \"refine_ms\": %.4f, \"backend\": \"pure-cpp11\"}\n",
+                "\"solve_ms\": %.4f, \"refine_ms\": %.4f, \"total_ms\": %.4f, \"backend\": \"pure-cpp11\"}\n",
                 p.rvec.v[0], p.rvec.v[1], p.rvec.v[2],
                 p.tvec.v[0], p.tvec.v[1], p.tvec.v[2],
-                p.rmse, p.inlier_rmse, p.inliers, p.solve_us / 1000.0, p.refine_us / 1000.0);
+                p.rmse, p.inlier_rmse, p.inliers,
+                p.solve_us / 1000.0, p.refine_us / 1000.0, p.total_us / 1000.0);
 
     if (bench > 0) {
         auto bench_run = [&](const char* name, bool reject) {
@@ -552,7 +562,7 @@ int main(int argc, char** argv) {
             for (int i = 0; i < bench; ++i) {
                 Pose q = solve(obj_pts, img_pts, reject);
                 s1.push_back(q.solve_us); s2.push_back(q.refine_us);
-                tot.push_back(q.solve_us + q.refine_us);
+                tot.push_back(q.total_us);  // 整帧耗时，含剔点重解
             }
             std::printf("%-22s solve P50 %7.3f ms | P95 %7.3f ms | total P50 %7.3f ms | P95 %7.3f ms\n",
                         name, pct(s1, 0.50) / 1000.0, pct(s1, 0.95) / 1000.0,
