@@ -36,7 +36,28 @@ def main():
     ap.add_argument("--out", default=str(ROOT / "data" / "calibration.json"))
     ap.add_argument("--frames-dir", default=str(ROOT / "data" / "calib_frames"))
     ap.add_argument("--target-mm", type=float, default=25.0, help="方格边长(mm)，屏幕显示时可随便填")
+    ap.add_argument("--probe", action="store_true", help="只探测摄像头支持的分辨率，不采集")
     args = ap.parse_args()
+
+    cap = cv2.VideoCapture(args.camera)
+    if not cap.isOpened():
+        print("摄像头打开失败：检查是否被其他程序占用，或换 --camera 1")
+        return 1
+
+    if args.probe:
+        # 标定和 demo 必须用同一个分辨率，否则内参要缩放；先在这里把真实分辨率问清楚
+        print(f"[probe] camera {args.camera} 可用分辨率:")
+        for (pw, ph) in [(1920, 1080), (1280, 720), (640, 480)]:
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, pw)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, ph)
+            aw = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+            ah = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+            ok, _ = cap.read()
+            print(f"  请求 {pw}x{ph} -> 实际 {aw}x{ah}  帧读取 {'OK' if ok else 'FAIL'}")
+        cap.release()
+        cv2.destroyAllWindows()
+        print("\n标定时用最大的那档（角点像素更多，内参更准），后面 verify/demo 也用同一档。")
+        return 0
 
     frames_dir = Path(args.frames_dir)
     frames_dir.mkdir(parents=True, exist_ok=True)
@@ -45,11 +66,6 @@ def main():
         f.unlink()
 
     calib = Calibrator(pattern_size=(9, 6), square_mm=args.target_mm)
-
-    cap = cv2.VideoCapture(args.camera)
-    if not cap.isOpened():
-        print("摄像头打开失败：检查是否被其他程序占用，或换 --camera 1")
-        return 1
 
     n_saved = 0
     last_save = 0.0
