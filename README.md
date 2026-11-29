@@ -103,7 +103,8 @@ hand3d/
 │   ├── test_gestures.py      # 验证4: 手势分类（无需摄像头）
 │   ├── benchmark.py          # 验证5: 延迟基准（无需摄像头）
 │   ├── capture_calibrate.py  # 真实标定采集（需摄像头+棋盘格）
-│   ├── gen_checkerboard.py   # 生成 9x6 棋盘格图案（无打印机时用平板全屏显示）
+│   ├── gen_checkerboard.py   # 生成屏幕用 9x6 棋盘格（2080x1480，平板/显示器全屏显示）
+│   ├── gen_checkerboard_a4.py # 生成 A4/A3 打印版（300dpi、1:1、带 100mm 校验尺）
 │   ├── demo_live.py          # 实时Demo（需摄像头，默认 world landmarks）
 │   ├── verify_real_hand.py   # 真手距离校验（卷尺真值 → 尺度误差）
 │   └── demo_mouse.py         # 虚拟鼠标应用（需摄像头）
@@ -126,12 +127,17 @@ python scripts/test_calibration.py
 python scripts/test_pnp.py
 python scripts/test_filter.py
 
-# 真实标定（需打印 9x6 棋盘格 + 摄像头，采 20 个视角）
-python scripts/capture_calibrate.py
+# 标定板有两种来源，任选其一
+# A. 去打印店: 直接打 data/checkerboard_a4.pdf（A4、300dpi、1:1、带 100mm 校验尺）
+#    告诉店里「实际大小/100%，不要适应纸张」；打出来贴在硬纸板上压平
+python scripts/gen_checkerboard_a4.py              # 需要重新生成时（默认每格 18mm）
+python scripts/gen_checkerboard_a4.py --paper a3 --cell-mm 26
 
-# 没有打印机：先生成棋盘格图案，用平板/显示器全屏显示当标定板
-# 格子实际毫米数不准不影响 K（边长只用于外参尺度归一化）
-python scripts/gen_checkerboard.py --cell-px 300
+# B. 不打印: 用平板/显示器全屏显示 data/checkerboard_9x6.png 当标定板
+python scripts/gen_checkerboard.py --cell-px 300   # 需要重新生成时
+
+# 采集（20 视角，HUD 出现 corners: OK 54 才按 s）
+python scripts/capture_calibrate.py --camera 0
 
 # 实时 Demo（需 Python 3.10-3.12: pip install mediapipe）
 python scripts/demo_live.py --calib data/calibration.json
