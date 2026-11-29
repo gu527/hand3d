@@ -47,7 +47,9 @@ def main():
 
     if Path(args.calib).exists():
         calib = Calibrator.load(args.calib)
-        K, dist = calib.K, calib.dist
+        K, dist = calib.K_for(w, h), calib.dist
+        if calib.image_size and tuple(calib.image_size) != (w, h):
+            print(f"[demo] 标定分辨率 {calib.image_size[0]}x{calib.image_size[1]} -> 实际 {w}x{h}，内参已按比例缩放")
         print(f"[demo] 已加载标定: rms={calib.rms:.3f}px")
     else:
         K, dist = default_K(w, h), None

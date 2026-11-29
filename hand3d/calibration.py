@@ -19,6 +19,27 @@ import cv2
 import numpy as np
 
 
+def imread_unicode(path):
+    """cv2.imread 读不了中文路径（返回 None，不报错），统一走 fromfile + imdecode。"""
+    try:
+        buf = np.fromfile(str(path), dtype=np.uint8)
+        if buf.size == 0:
+            return None
+        return cv2.imdecode(buf, cv2.IMREAD_COLOR)
+    except Exception:
+        return None
+
+
+def imwrite_unicode(path, img):
+    """cv2.imwrite 写不了中文路径（静默返回 False），统一走 imencode + 二进制写。"""
+    ok, buf = cv2.imencode(Path(path).suffix or ".png", img)
+    if not ok:
+        return False
+    with open(str(path), "wb") as f:
+        f.write(buf.tobytes())
+    return True
+
+
 class Calibrator:
     """棋盘格相机标定。
 
@@ -55,21 +76,31 @@ class Calibrator:
 
         criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 30, 0.001)
         for f in files:
-            img = cv2.imread(str(f))
+            img = imread_unicode(f)
+            if img is None:
+                print(f"[calib] 跳过 {f.name}: 读不到（路径或文件损坏）")
+                continue
             gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-            self.image_size = gray.shape[::-1]
+
+            # 所有图必须同尺寸，否则 calibrateCamera 的内参没有统一尺度
+            if self.image_size is None:
+                self.image_size = gray.shape[::-1]
+            elif gray.shape[::-1] != self.image_size:
+                print(f"[calib] 跳过 {f.name}: 尺寸 {gray.shape[::-1]} 与首张 {self.image_size} 不一致")
+                continue
 
             found, corners = cv2.findChessboardCorners(
                 gray, self.pattern_size,
                 cv2.CALIB_CB_ADAPTIVE_THRESH | cv2.CALIB_CB_NORMALIZE_IMAGE,
             )
             if not found:
+                print(f"[calib] 跳过 {f.name}: 没检出 {self.pattern_size} 内角点")
                 continue
             # 亚像素角点细化 — 决定重投影误差能否进入 sub-pixel
             corners = cv2.cornerSubPix(gray, corners, (11, 11), (-1, -1), criteria)
             obj_points.append(objp)
             img_points.append(corners)
-            used.append(f.name)
+            used.append(f)
 
         if len(obj_points) < 8:
             raise ValueError(f"成功检测角点的图片太少({len(obj_points)}张)")
@@ -141,6 +172,36 @@ class Calibrator:
         }
 
     # ------------------------------------------------------------------
+    def K_for(self, w, h):
+        """把标定内参缩放到实际分辨率。
+
+        同一台相机换分辨率运行时，fx/fy/cx/cy 必须按比例缩放，否则深度会差整数倍
+        （标定在 1920x1080、demo 跑 640x480，不缩放会让 t.z 变成真值的 1/3）。
+        畸变系数是归一化的，与分辨率无关，不用缩放。
+        """
+        K = np.array(self.K, dtype=np.float64, copy=True)
+        if self.image_size:
+            cw, ch = self.image_size
+            if (cw, ch) != (w, h):
+                sx, sy = w / float(cw), h / float(ch)
+                K[0, 0] *= sx
+                K[0, 2] *= sx
+                K[1, 1] *= sy
+                K[1, 2] *= sy
+        return K
+
+    def _save_debug(self, out_dir, used, obj_points, img_points, rvecs, tvecs):
+        """把检出角点的图另存一份，方便判断哪张视角不理想。"""
+        out_dir = Path(out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        for f, ip in zip(used, img_points):
+            img = imread_unicode(f)
+            if img is None:
+                continue
+            cv2.drawChessboardCorners(img, self.pattern_size, ip, True)
+            imwrite_unicode(out_dir / f.name, img)
+        print(f"[calib] 检出角点的图已存到 {out_dir}")
+
     def save(self, path):
         Path(path).write_text(json.dumps(
             {"K": self.K.tolist(), "dist": self.dist.ravel().tolist(),

@@ -34,6 +34,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from hand3d.calibration import Calibrator
 from hand3d.keypoint import HandKeypointDetector
 from hand3d.pose3d import HandPoseSolver
 
@@ -46,15 +47,21 @@ def imread_unicode(path):
 
 
 def load_K(path, w, h):
-    """返回 (K, 是否来自标定文件)。估算内参的尺度不可信，判读时必须区别对待。"""
+    """返回 (K, dist, 是否来自标定文件)。
+
+    估算内参的尺度不可信，判读时必须区别对待。另外标定分辨率和实际分辨率不同时，
+    内参要按比例缩放，否则深度会差整数倍（这类错会让「尺度校验」直接误判）。
+    """
     if path and Path(path).exists():
-        with open(path, encoding="utf-8") as f:
-            c = json.load(f)
-        K = np.array([[c["fx"], 0, c["cx"]], [0, c["fy"], c["cy"]], [0, 0, 1]], np.float64)
-        print(f"[calib] {path}")
-        return K, True
+        c = Calibrator.load(path)
+        K = c.K_for(w, h)
+        note = ""
+        if c.image_size and tuple(c.image_size) != (w, h):
+            note = f"，内参已从 {c.image_size[0]}x{c.image_size[1]} 缩放到 {w}x{h}"
+        print(f"[calib] {path} (rms {c.rms:.3f}px{note})")
+        return K, c.dist, True
     print("[calib] ⚠ 无标定文件，用 0.87*W 估算内参；这个内参下量出的尺度不能当简历数字")
-    return np.array([[0.87 * w, 0, w / 2], [0, 0.87 * w, h / 2], [0, 0, 1]], np.float64), False
+    return np.array([[0.87 * w, 0, w / 2], [0, 0.87 * w, h / 2], [0, 0, 1]], np.float64), None, False
 
 
 def measure(frame, detector, solver):
@@ -109,8 +116,8 @@ def main():
             print("读不到图片")
             return 1
         h, w = img.shape[:2]
-        K, calibrated = load_K(args.calib, w, h)
-        solver = HandPoseSolver(K)
+        K, dist, calibrated = load_K(args.calib, w, h)
+        solver = HandPoseSolver(K, dist)
         m = measure(img, detector, solver)
         if not m:
             print("未检测到手，或 PnP 失败（拿固定模板配真实手时很常见）")
@@ -127,8 +134,8 @@ def main():
         print("读不到画面")
         return 1
     h, w = frame.shape[:2]
-    K, calibrated = load_K(args.calib, w, h)
-    solver = HandPoseSolver(K)
+    K, dist, calibrated = load_K(args.calib, w, h)
+    solver = HandPoseSolver(K, dist)
     samples = []
     print(f"把手放到卷尺量好的位置，按 s 采样（目标 {args.frames} 帧），q 退出")
     while cap.isOpened():
