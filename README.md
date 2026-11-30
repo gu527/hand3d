@@ -9,9 +9,9 @@
 ![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-3776AB)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-<!-- 实时 Demo 录好后把 GIF 放这里（首屏最重要的一帧）：
-![demo](docs/demo.gif)
--->
+![实时 Demo：21 关键点 + PnP 解算出的腕部深度，HUD 左上角实时更新](docs/demo.gif)
+
+*单目摄像头实测，未裁剪：手掌张开 / 握拳 / 指向，HUD 里的腕部深度在 290–356 mm 之间连续变化，重投影误差 5–7 px，FPS 约 30。GIF 由 `scripts/make_demo_gif.py` 从原始录屏抽帧生成。*
 
 ---
 
@@ -225,7 +225,8 @@ hand3d/
 │   ├── demo_live.py          # 实时 Demo（需摄像头，默认 world landmarks）
 │   ├── demo_mouse.py         # 虚拟鼠标应用（需摄像头）
 │   ├── verify_real_hand.py   # 真手距离校验（卷尺真值 → 尺度误差）
-│   └── plot_verify_distance.py # 从验证记录重画 data/verify_distance.png
+│   ├── plot_verify_distance.py # 从验证记录重画 data/verify_distance.png
+│   └── make_demo_gif.py      # 录屏 → README 首屏 GIF（自动去黑边）
 ├── cpp/                      # 零依赖 C++ PnP 实现（已与 Python 对账）
 │   ├── hand3d_pnp_pure.cpp   # DLT → 极分解 → LM → 剔点重解
 │   ├── build_pure.ps1        # MinGW 构建
@@ -233,6 +234,7 @@ hand3d/
 │   ├── data/                 # hand_model.csv / img_points.csv / golden.json
 │   └── tools/                # export_model / gen_golden / compare（与 Python 对账）
 ├── data/                     # 标定板图案 + 真机验证记录（verify_report.txt）
+├── docs/                     # README 首屏 Demo GIF（demo.gif）
 ├── .github/workflows/ci.yml  # 无摄像头自检门禁（ubuntu + windows）
 ├── requirements.txt
 └── LICENSE (MIT)
@@ -294,7 +296,7 @@ MediaPipe Python (基准) → tflite 模型 → ONNX (tf2onnx) → ONNX Runtime 
 - [x] 真机验证: 标定 0.662px + 卷尺三点 ≤1.5%
 - [x] CI 门禁: ubuntu + windows 跑四条无摄像头自检
 - [x] 数据图一键重画（`scripts/plot_verify_distance.py`，从 verify_report.txt 生成）
-- [ ] 实时 Demo GIF / 短视频（README 首屏素材）
+- [x] 实时 Demo GIF（README 首屏，`scripts/make_demo_gif.py` 从录屏生成）
 - [ ] 阶段5+: 手势分类升级 MLP（采集 500 帧自标注数据）
 - [ ] 阶段6b: ONNX 模型转换实跑 + TensorRT 延迟对比表（需 GPU 本机）
 - [ ] 评估: RGB-D 深度相机下的 MPJPE 真值对比（需硬件）
