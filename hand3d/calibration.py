@@ -30,9 +30,16 @@ def imread_unicode(path):
         return None
 
 
-def imwrite_unicode(path, img):
-    """cv2.imwrite 写不了中文路径（静默返回 False），统一走 imencode + 二进制写。"""
-    ok, buf = cv2.imencode(Path(path).suffix or ".png", img)
+def imwrite_unicode(path, img, quality=95):
+    """cv2.imwrite 写不了中文路径（静默返回 False），统一走 imencode + 二进制写。
+
+    quality 只对 jpg/jpeg 生效：角点精度被 JPEG 压缩直接影响，采集帧存 98。
+    """
+    ext = Path(path).suffix or ".png"
+    params = []
+    if ext.lower() in (".jpg", ".jpeg"):
+        params = [int(cv2.IMWRITE_JPEG_QUALITY), int(quality)]
+    ok, buf = cv2.imencode(ext, img, params)
     if not ok:
         return False
     with open(str(path), "wb") as f:
@@ -105,17 +112,45 @@ class Calibrator:
         if len(obj_points) < 8:
             raise ValueError(f"成功检测角点的图片太少({len(obj_points)}张)")
 
-        rms, K, dist, rvecs, tvecs = cv2.calibrateCamera(
-            obj_points, img_points, self.image_size, None, None
+        # 视角不足（20 个左右）时 k3 会乱跳（本机实测 k3=0.206），固定 k3 用 4 系数更稳
+        flags = cv2.CALIB_FIX_K3
+        rms0, K0, dist0, rvecs0, tvecs0 = cv2.calibrateCamera(
+            obj_points, img_points, self.image_size, None, None, flags=flags
         )
-        self.K, self.dist, self.rms = K, dist, rms
+
+        # 两轮: 先算每帧残差，剔除明显离群的帧再标一次。
+        # 打印纸板不平时个别帧残差会翻倍，剔除后 RMS 能降 20-30%，但保留帧不能太少，
+        # 否则等于把解的自由度也一起删掉了。
+        per = []
+        for i in range(len(obj_points)):
+            proj, _ = cv2.projectPoints(obj_points[i], rvecs0[i], tvecs0[i], K0, dist0)
+            e = np.linalg.norm(proj.reshape(-1, 2) - img_points[i].reshape(-1, 2), axis=1)
+            per.append(float(np.sqrt((e ** 2).mean())))
+
+        thr = max(float(np.median(per)) * 2.0, 1.2)
+        keep = [i for i, v in enumerate(per) if v <= thr]
+        if len(keep) >= 8 and len(keep) >= int(0.6 * len(per)) and len(keep) < len(per):
+            n_drop = len(per) - len(keep)
+            obj_points = [obj_points[i] for i in keep]
+            img_points = [img_points[i] for i in keep]
+            used = [used[i] for i in keep]
+            rms, K, dist, rvecs, tvecs = cv2.calibrateCamera(
+                obj_points, img_points, self.image_size, None, None, flags=flags
+            )
+            print(f"[calib] 剔除 {n_drop} 帧离群（残差 >{thr:.2f}px），用 {len(keep)}/{len(keep)+n_drop} 帧重标定")
+            self.K, self.dist, self.rms = K, dist, rms
+        else:
+            print(f"[calib] 残差分布均匀（中位 {np.median(per):.3f}px），不剔除")
+            self.K, self.dist, self.rms = K0, dist0, rms0
+            rvecs, tvecs = rvecs0, tvecs0
 
         if debug_save_dir:
             self._save_debug(debug_save_dir, used, obj_points, img_points, rvecs, tvecs)
 
         print(f"[calib] 使用 {len(obj_points)}/{len(files)} 张图片")
-        print(f"[calib] 重投影误差 RMS = {rms:.3f} px {'OK' if rms < 0.5 else '!! >0.5px 建议重拍'}")
-        return K, dist, rms
+        print(f"[calib] 重投影误差 RMS = {self.rms:.3f} px "
+              f"{'OK' if self.rms < 0.5 else '!! >0.5px 建议重拍'}")
+        return self.K, self.dist, self.rms
 
     def _object_points(self):
         """棋盘格世界坐标（Z=0 平面，单位 mm）。"""
