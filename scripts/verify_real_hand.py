@@ -121,14 +121,15 @@ def report(samples, truth_mm, calibrated):
 
 
 def report_to_file(text, n, truth_mm, calib):
-    """把报告落盘，省得截图：data/verify_report.txt，下一次运行会被覆盖。"""
+    """把报告追加到 data/verify_report.txt（不覆盖，便于多距离对比）。"""
     out = Path(__file__).resolve().parents[1] / "data" / "verify_report.txt"
     try:
         out.parent.mkdir(parents=True, exist_ok=True)
         stamp = time.strftime("%Y-%m-%d %H:%M:%S")
         header = f"# {stamp} | n={n} | truth={truth_mm or '未给'}mm | calib={calib or '估算'}"
-        out.write_text(header + "\n" + text + "\n", encoding="utf-8")
-        print(f"[report] 已存 {out}")
+        with open(str(out), "a", encoding="utf-8") as f:
+            f.write(header + "\n" + text.strip() + "\n\n")
+        print(f"[report] 已追加到 {out}")
     except Exception as e:
         print(f"[report] 写文件失败: {e}")
 
