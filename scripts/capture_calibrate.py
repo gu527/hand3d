@@ -70,6 +70,25 @@ def board_metrics(corners, gray, w, h):
     return bw, slope, sharp
 
 
+def board_planarity(corners):
+    """板面平面度: 用单应变换拟合 54 个角点，返回残差 RMS（像素）。
+
+    理想情况下平面板的成像严格满足一个 8 参数投影变换，残差应 <0.3px。
+    实测 1.5px 以上说明"这 54 个点不在同一个平面上"——最常见原因是
+    单张打印纸拿在手里，中央下垂、四边翘曲。这种弯曲 1-2mm，
+    在板上 173mm 上就是 1%，倾斜拍照时投影到像面上就是 1-2px，
+    并且无法被针孔+径向畸变模型吸收，直接把标定 RMS 顶到 1-2px。
+    """
+    src = np.mgrid[0:9, 0:6].T.reshape(-1, 2).astype(np.float64)
+    dst = corners.reshape(-1, 2).astype(np.float64)
+    H, _ = cv2.findHomography(src.reshape(-1, 1, 2), dst.reshape(-1, 1, 2), 0)
+    if H is None:
+        return 999.0
+    proj = cv2.perspectiveTransform(src.reshape(-1, 1, 2), H).reshape(-1, 2)
+    e = np.linalg.norm(proj - dst, axis=1)
+    return float(np.sqrt((e ** 2).mean()))
+
+
 def feature(corners, w, h):
     """视角指纹: 归一化角点 + log 尺度 + 中心位置。"""
     p = corners.reshape(-1, 2).astype(np.float64)
@@ -128,6 +147,7 @@ def main():
     ap.add_argument("--min-board", type=float, default=0.38, help="板宽至少占画面比例")
     ap.add_argument("--min-tilt", type=float, default=0.12, help="透视斜率下限")
     ap.add_argument("--min-sharp", type=float, default=90.0, help="板区拉普拉斯方差下限")
+    ap.add_argument("--max-planar", type=float, default=0.8, help="板面平面度上限(px)，超了说明纸没贴平")
     ap.add_argument("--stable-px", type=float, default=3.0, help="静止判定的质心漂移(px)")
     args = ap.parse_args()
 
@@ -173,9 +193,10 @@ def main():
     mode = "auto" if args.auto else "manual"
 
     print(f"目标 {args.target} 张，模式 {mode}。")
-    print("质量门: 板宽>=%.0f%%画面  透视>=%.2f  清晰>=%.0f  手停稳  且与已存姿态差>%.2f"
-          % (args.min_board * 100, args.min_tilt, args.min_sharp, args.min_change))
+    print("质量门: 板宽>=%.0f%%画面  透视>=%.2f  板面平面度<=%.2fpx  清晰>=%.0f  手停稳  且与已存姿态差>%.2f"
+          % (args.min_board * 100, args.min_tilt, args.max_planar, args.min_sharp, args.min_change))
     print("视角要求: 板占画面 45-65%%，左右上下各倾斜 30-45°，四个角都要覆盖。")
+    print("板面必须是硬的平面: 单张 A4 拿在手里一定会弯，flat 会显示 1-2px 并拒绝保存。")
     if args.auto:
         print("自动模式: 摆好一个姿态、停住约半秒，saved 自己 +1；然后换下一个姿态。")
     else:
@@ -204,18 +225,22 @@ def main():
         if found:
             cv2.drawChessboardCorners(disp, (9, 6), corners, found)
             bw, slope, sharp = board_metrics(corners, gray, w, h)
+            plan = board_planarity(corners)
             feat = feature(corners, w, h)
             hist.append((feat[2] * w, feat[3] * h, feat[1]))
             hist = hist[-6:]
             still = is_still(hist, args.stable_px, 0.015)
 
-            cv2.putText(disp, f"corners OK  board {bw*100:.0f}%  tilt {slope:.2f}  sharp {sharp:.0f}",
-                        (10, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.62, (0, 220, 0), 2)
+            cv2.putText(disp, f"corners OK  board {bw*100:.0f}%  tilt {slope:.2f}  flat {plan:.2f}px  sharp {sharp:.0f}",
+                        (10, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.56, (0, 220, 0), 2)
 
             if bw < args.min_board:
                 gate, info = "small", f"MOVE CLOSER: board {bw*100:.0f}% < {args.min_board*100:.0f}%"
             elif slope < args.min_tilt:
-                gate, info = "flat", f"TILT MORE: {slope:.2f} < {args.min_tilt:.2f} (30-45 deg)"
+                gate, info = "tilt", f"TILT MORE: {slope:.2f} < {args.min_tilt:.2f} (30-45 deg)"
+            elif plan > args.max_planar:
+                gate, info = "bent", (f"BOARD NOT FLAT: {plan:.2f}px > {args.max_planar:.2f}px "
+                                      f"- single A4 in hand always warps, tape it to a rigid board")
             elif sharp < args.min_sharp:
                 gate, info = "blur", f"SHARPER: {sharp:.0f} < {args.min_sharp:.0f} (light / hold still)"
             elif not still:
@@ -266,7 +291,8 @@ def main():
             saved_feats.append(feature(corners_s, w, h))
             n_saved += 1
             last_save = time.time()
-            print(f"  保存 {n_saved}/{args.target}  board {bw*100:.0f}%  tilt {slope:.2f}  sharp {sharp:.0f}")
+            print(f"  保存 {n_saved}/{args.target}  board {bw*100:.0f}%  tilt {slope:.2f}  "
+                  f"flat {plan:.2f}px  sharp {sharp:.0f}")
             bring_front(WIN)
 
     cap.release()

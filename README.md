@@ -63,10 +63,10 @@ RGB 相机 ──> 相机标定(张正友) ──> MediaPipe 21 关键点 ──
 # 0) 先问清楚摄像头真实支持的分辨率（本机实测最大 1280x720，请求 1920x1080 会被拒）
 python scripts/capture_calibrate.py --probe
 
-# 1) 平板/显示器全屏显示 data/checkerboard_9x6.png
-#    内角点 9x6，四周留白必须完整可见；采 20 张：远近各几张、左右上下倾斜 30-45 度、四角都覆盖
-#    HUD 显示 corners: OK 54 时才允许按 s 保存（没检出角点的废片进不了标定）
-python scripts/capture_calibrate.py --camera 0
+# 1) 标定板必须是"硬"的平面：打印纸贴到硬纸板/亚克力/书本封面，或平板全屏显示 data/checkerboard_9x6.png
+#    单张 A4 拿在手里一定弯（实测单应残差中位 1.57px、最高 8px），模型吸收不了，RMS 会被顶到 1-2px
+#    HUD 五条门全绿才保存：board>=38% / tilt>=0.12 / flat<=0.8px / sharp>=90 / 停稳 0.4s
+python scripts/capture_calibrate.py --camera 0 --target 24 --auto
 
 # 2) 采完自动标定、写 data/calibration.json，打印 RMS 与 fx/fy/cx/cy/畸变
 #    判读：RMS < 0.5px 好 / 0.5-1.0 可用 / > 1.0 重拍
@@ -79,6 +79,8 @@ python scripts/verify_real_hand.py --camera 0 --calib data/calibration.json --tr
 判读：相对误差 < 5% → 尺度可信，可写简历（注明「标定 + 卷尺真值 30 帧」）；5–15% → 只够内部调试；> 15% → 先查内参与 3D 目标点。
 
 几条踩过的坑：
+- **板面不平是 RMS 的最大杀手**。`flat` 是单应残差：54 个角点能不能用一个 8 参数投影变换解释，理想 <0.3px。本机实测单张 A4 手持：中位 1.57px、最高 8.01px（手指捏住纸角那张）；用标定结果去畸变后重算是 1.68px，排除镜头畸变；只取中央 4x3 角点仍有 1.06px，说明整张纸都在弯，不只是卷边。同一批 24 帧：板宽 24/24 过、倾斜 24/24 过、平面度只 2/24 过，RMS 2.036px。
+- 弯曲的影响随视角放大：板小且正面照时，1-2mm 下垂主要沿光轴，投到像面只有零点几像素；板大且倾斜 30-45 度时，同样的弯曲横向投出去就是 2-5px。所以"把板拉近、倾斜加大"会把纸弯这个隐藏缺陷放大——同一套纸，板占 32% 时 RMS 1.235px，板占 42% 时 RMS 2.036px。工业标定板卖的是平整度，不是格子。
 - 标定和验证/demo 必须同一分辨率。分辨率不一致时 `Calibrator.K_for(w,h)` 按比例缩放内参（`dist` 不缩放），脚本会自动处理并打印缩放提示；不缩放的话深度会差整数倍。
 - cv2 在含中文的路径下 `imread`/`imwrite` 静默失败（本机用户目录就含中文），脚本统一走 `imread_unicode`/`imwrite_unicode`。
 - 拍屏幕标定板：摩尔纹会让 `findChessboardCorners` 检不出，拉远一点、平板转几度、调亮屏幕或换拍摄角度。
