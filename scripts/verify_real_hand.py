@@ -14,15 +14,15 @@
   python scripts/verify_real_hand.py --camera 0 --truth-mm 400
 
 判读:
-  相对误差 < 5%  → 尺度可信，可以是简历数字（注明「卷尺真值 n 帧」）
-  5%-15%         → 只够内部调试，别写简历
+  相对误差 < 5%  → 尺度可信（引用时注明「卷尺真值 n 帧」）
+  5%-15%         → 仅够内部调试，不宜作为对外结论
   > 15%          → 3D 目标点尺度有问题，先查 world landmarks / 标定
 
 两个必须记住的口径:
   1) 卷尺量的是「镜头 → 手腕（腕关节点 0）」的直线距离，不是到手心。量手心会
      系统性多几厘米，误差直接吃掉 5% 的判读区间。
   2) 没给 --calib 时内参是 0.87*W 估算的，这种情况下无论百分比多好看，都不能
-     当简历数字。要写简历先跑 scripts/capture_calibrate.py 拿真实 K。
+     作为精度结论。需要可信尺度，先跑 scripts/capture_calibrate.py 拿真实 K。
 """
 import argparse
 import contextlib
@@ -64,7 +64,7 @@ def load_K(path, w, h):
             note = f"，内参已从 {c.image_size[0]}x{c.image_size[1]} 缩放到 {w}x{h}"
         print(f"[calib] {path} (rms {c.rms:.3f}px{note})")
         return K, c.dist, True
-    print("[calib] ⚠ 无标定文件，用 0.87*W 估算内参；这个内参下量出的尺度不能当简历数字")
+    print("[calib] ⚠ 无标定文件，用 0.87*W 估算内参；这个内参下量出的尺度不能作为精度结论")
     return np.array([[0.87 * w, 0, w / 2], [0, 0.87 * w, h / 2], [0, 0, 1]], np.float64), None, False
 
 
@@ -109,9 +109,9 @@ def report(samples, truth_mm, calibrated):
         err = abs(med - truth_mm) / truth_mm * 100
         print(f"卷尺真值 {truth_mm} mm | 相对误差 {err:.1f}%", end="  ")
         if not calibrated:
-            print("→ 内参估算，无论百分比多少都不能写简历；先跑 capture_calibrate.py")
+            print("→ 内参估算，无论百分比多少都不能作为精度结论；先跑 capture_calibrate.py")
         elif err < 5:
-            print("→ 尺度可信，可写简历（注明真值来源与帧数）")
+            print("→ 尺度可信（注明真值来源与帧数）")
         elif err < 15:
             print("→ 只够内部调试")
         else:
