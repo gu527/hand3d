@@ -87,4 +87,5 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    # 退出码必须反映验收结果，否则 CI 会永远显示通过
+    raise SystemExit(0 if main() else 1)
