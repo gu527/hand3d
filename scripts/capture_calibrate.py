@@ -126,6 +126,14 @@ def main():
         print("\n标定时用最大的那档（角点像素更多，内参更准），后面 verify/demo 也用同一档。")
         return 0
 
+    # 固定分辨率: 不显式设置时不同后端给的默认不同（MSMF 常给 1280x720，DSHOW 常给 640x480），
+    # 标定、verify、demo 必须同一档，否则内参要缩放、深度差整数倍。
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+    rw = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+    rh = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    print(f"[camera] 实际分辨率 {rw}x{rh}（标定/verify/demo 都用这一档）")
+
     frames_dir = Path(args.frames_dir)
     frames_dir.mkdir(parents=True, exist_ok=True)
     for f in frames_dir.glob("frame_*.jpg"):

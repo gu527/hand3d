@@ -129,6 +129,9 @@ def main():
     if not cap.isOpened():
         print("摄像头打不开")
         return 1
+    # 与标定同一档分辨率，避免后端默认不同导致内参缩放
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
     ok, frame = cap.read()
     if not ok:
         print("读不到画面")
