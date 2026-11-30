@@ -15,31 +15,23 @@
 
 ---
 
-## English
+## 一分钟看懂
 
-A from-scratch monocular RGB hand 3D pose pipeline: Zhang's camera calibration → MediaPipe 21 keypoints → `solvePnP` (SQPNP + RANSAC) → One Euro / Kalman temporal filtering → rule-based gesture recognition and a pinch-to-click virtual mouse. Runs on a single consumer webcam; the 3D output is in real millimetres with a documented error budget.
+相机标定 → 21 关键点 → solvePnP 3D 解算 → 时序滤波 → 手势交互，一台普通笔记本摄像头跑通，输出是**毫米级真实尺度**。
 
-**Measured on a real camera** (1280×720 laptop webcam, single subject, single session):
+真机验证（单受试者、单相机、单次采集）：标定重投影 **RMS 0.662 px**；手腕深度对卷尺真值在 350 / 400 / 500 mm 三点相对误差 **≤1.5%**、最大绝对偏差 **5.1 mm**；后处理 P95 **0.23 ms**（60 FPS 预算的 1.4%）。
 
-| Check | Metric | Result |
-|---|---|---|
-| Camera calibration | reprojection RMS, 24 frames, 9×6 board | **0.662 px** |
-| Wrist depth vs tape measure | relative error @ 350 / 400 / 500 mm | **≤ 1.5 %** (max abs. dev. 5.1 mm) |
-| Post-processing latency | P95, PnP + filter + gesture, 21 keypoints | **0.23 ms** (≈1.4 % of the 60 FPS budget) |
+![真机验证](data/verify_distance.png)
 
-Synthetic self-checks (`scripts/test_*.py`, also run in CI on Linux and Windows) verify each geometric module against known ground truth: calibration reaches 0.208 px reprojection RMS, PnP recovers pose to 0.50 mm / 0.32° under 1 px keypoint noise. Those prove *the implementation is correct*, not real-world accuracy — the table above is the real-world part.
-
-**Reproduce in 2 minutes, no webcam required:**
+不需要摄像头就能复现几何链路（CI 在 Linux + Windows 上每次提交都跑这四条）：
 
 ```bash
 pip install -r requirements.txt
-python scripts/test_calibration.py   # intrinsics from synthetic checkerboards
-python scripts/test_pnp.py           # 0.50 mm / 0.32° @ 1 px noise
-python scripts/test_filter.py        # jitter -61 %, step settles in 8 frames
-python scripts/test_gestures.py      # 7/7 static poses, hysteresis + debounce
+python scripts/test_calibration.py   # 标定：合成棋盘，重投影 0.208 px
+python scripts/test_pnp.py           # PnP：1 px 噪声下 0.50 mm / 0.32°
+python scripts/test_filter.py        # 滤波：抖动 -61%，阶跃 8 帧收敛
+python scripts/test_gestures.py      # 手势：合成姿态 7/7
 ```
-
-Full details (in Chinese) below.
 
 ---
 
@@ -70,7 +62,7 @@ RGB 相机 ──> 相机标定(张正友) ──> MediaPipe 21 关键点 ──
 | 400 mm | 401.6 (398.5–407.4) | 0.4% | +1.6 mm | 8.82 px |
 | 500 mm | 499.9 (496.3–504.2) | <0.1% | −0.1 mm | 6.59 px |
 
-![distance check](data/verify_distance.png)
+图由 `python scripts/plot_verify_distance.py` 从 `data/verify_report.txt` 一键重画，记录与图不会脱节。
 
 **口径与适用边界**（引用下列数字时必须同时说明）：
 - 350–500mm 范围内相对误差 **≤1.5%**、最大绝对偏差 **5.1mm**；单受试者、单相机、单次采集。
@@ -232,7 +224,8 @@ hand3d/
 │   ├── gen_checkerboard_a4.py # A4/A3 打印版（300dpi、1:1、带 100mm 校验尺）
 │   ├── demo_live.py          # 实时 Demo（需摄像头，默认 world landmarks）
 │   ├── demo_mouse.py         # 虚拟鼠标应用（需摄像头）
-│   └── verify_real_hand.py   # 真手距离校验（卷尺真值 → 尺度误差）
+│   ├── verify_real_hand.py   # 真手距离校验（卷尺真值 → 尺度误差）
+│   └── plot_verify_distance.py # 从验证记录重画 data/verify_distance.png
 ├── cpp/                      # 零依赖 C++ PnP 实现（已与 Python 对账）
 │   ├── hand3d_pnp_pure.cpp   # DLT → 极分解 → LM → 剔点重解
 │   ├── build_pure.ps1        # MinGW 构建
@@ -249,7 +242,7 @@ C++ 后端的细节见 [cpp/README.md](cpp/README.md)。
 
 ---
 
-## 核心技术要点（面试向）
+## 核心技术要点
 
 1. **标定**：K 矩阵 5 自由度，平面棋盘每视角 2 约束 → 至少 3 视角（工程 15-30）；亚像素角点细化决定 RMS 能否 < 0.5px；畸变模型 k1/k2/p1/p2/k3。
 2. **PnP**：21 点近共面（z 范围 ~20mm）→ 迭代法有二义性，选 SQPNP；生产用 solvePnPRansac 抗误检；t 的 z 分量即真实深度（mm）。
@@ -300,10 +293,35 @@ MediaPipe Python (基准) → tflite 模型 → ONNX (tf2onnx) → ONNX Runtime 
 - [x] 阶段6a: 延迟基准（后处理 P95 0.23ms）+ 推理后端抽象（inference.py）
 - [x] 真机验证: 标定 0.662px + 卷尺三点 ≤1.5%
 - [x] CI 门禁: ubuntu + windows 跑四条无摄像头自检
+- [x] 数据图一键重画（`scripts/plot_verify_distance.py`，从 verify_report.txt 生成）
 - [ ] 实时 Demo GIF / 短视频（README 首屏素材）
 - [ ] 阶段5+: 手势分类升级 MLP（采集 500 帧自标注数据）
 - [ ] 阶段6b: ONNX 模型转换实跑 + TensorRT 延迟对比表（需 GPU 本机）
-- [ ] 评估: Orbbec 深度相机 MPJPE 真值对比
+- [ ] 评估: RGB-D 深度相机下的 MPJPE 真值对比（需硬件）
+
+---
+
+## English
+
+A from-scratch monocular RGB hand 3D pose pipeline: Zhang's camera calibration → MediaPipe 21 keypoints → `solvePnP` (SQPNP + RANSAC) → One Euro / Kalman temporal filtering → rule-based gesture recognition and a pinch-to-click virtual mouse. Runs on a single consumer webcam; the 3D output is in real millimetres with a documented error budget.
+
+**Measured on a real camera** (1280×720 laptop webcam, single subject, single session):
+
+| Check | Metric | Result |
+|---|---|---|
+| Camera calibration | reprojection RMS, 24 frames, 9×6 board | **0.662 px** |
+| Wrist depth vs tape measure | relative error @ 350 / 400 / 500 mm | **≤ 1.5 %** (max abs. dev. 5.1 mm) |
+| Post-processing latency | P95, PnP + filter + gesture, 21 keypoints | **0.23 ms** (≈1.4 % of the 60 FPS budget) |
+
+Synthetic self-checks (`scripts/test_*.py`, also run in CI on Linux and Windows) verify each geometric module against known ground truth: calibration reaches 0.208 px reprojection RMS, PnP recovers pose to 0.50 mm / 0.32° under 1 px keypoint noise. Those prove *the implementation is correct*, not real-world accuracy — the table above is the real-world part.
+
+```bash
+pip install -r requirements.txt
+python scripts/test_calibration.py   # intrinsics from synthetic checkerboards
+python scripts/test_pnp.py           # 0.50 mm / 0.32° @ 1 px noise
+python scripts/test_filter.py        # jitter -61 %, step settles in 8 frames
+python scripts/test_gestures.py      # 7/7 static poses, hysteresis + debounce
+```
 
 ---
 
