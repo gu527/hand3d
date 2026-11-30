@@ -126,7 +126,9 @@ def main():
     ap.add_argument("--truth-mm", type=float, default=0)
     ap.add_argument("--calib")
     ap.add_argument("--auto", action="store_true", help="自动累计：手稳住就自动存，不用按键")
-    ap.add_argument("--interval", type=float, default=0.15, help="自动模式的保存间隔(秒)")
+    ap.add_argument("--interval", type=float, default=0.25, help="自动模式的保存间隔(秒)")
+    ap.add_argument("--warmup", type=float, default=10.0,
+                    help="手进入画面后的准备倒计时(秒)，期间不计数，给量卷尺和摆位的时间")
     args = ap.parse_args()
 
     detector = HandKeypointDetector()
@@ -169,33 +171,58 @@ def main():
     except Exception:
         pass
     fronted = False
-    hist = []
+    hist = []              # [(时间戳, wrist_z)]
     last_save = 0.0
+    first_hand_t = None    # 第一次检测到手的时刻，倒计时从这里开始
+    last_hand_t = 0.0      # 最后一次检测到手的时刻
+    start_count = False
 
     print(f"目标 {args.frames} 帧 | 卷尺真值 {args.truth_mm or '未给'} mm")
     print("手动: 在窗口里按 s / 空格 / 回车 保存一帧，q 结束")
     if args.auto:
-        print("自动: 手放稳后自动累计，不用按键，到目标帧数自动结束")
+        print(f"自动: 手进入画面后先给 {args.warmup:.0f} 秒准备时间（量卷尺、摆位置），"
+              f"倒计时结束才开始计数；按空格可提前开始")
 
     while len(samples) < args.frames:
         ok, frame = cap.read()
         if not ok:
             break
+        now = time.time()
         m = measure(frame, detector, solver)
         ready = False
+        stable = False
+
         if m:
-            hist.append(m["wrist_z"])
-            hist = hist[-6:]
-            ready = len(hist) >= 6 and (max(hist) - min(hist)) <= 15.0
+            last_hand_t = now
+            if first_hand_t is None:
+                first_hand_t = now
+            hist.append((now, m["wrist_z"]))
+            hist = [x for x in hist if now - x[0] <= 1.6]      # 只保留最近 1.6 秒
+            if len(hist) >= 8:
+                zr = max(x[1] for x in hist) - min(x[1] for x in hist)
+                # 必须"稳定持续 1.2 秒"才算稳，6 帧 0.2 秒的判据太松（手还没动就被判稳）
+                stable = zr <= 15.0 and (now - hist[0][0]) >= 1.2
+            ready = start_count and stable
+
             cv2.putText(frame, f"wrist {m['wrist_z']:.0f}mm  rmse {m['rmse']:.1f}px",
                         (10, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.62, (0, 220, 0), 2)
-            if not ready:
+            if not start_count:
+                left = max(0.0, args.warmup - (now - first_hand_t))
+                cv2.putText(frame, f"GET READY: {left:.0f}s  - measure now, [space] = start",
+                            (10, 56), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 200, 255), 2)
+            elif not stable:
                 cv2.putText(frame, "HOLD STEADY about 1 s", (10, 56),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 200, 255), 1)
         else:
             hist.clear()
+            if now - last_hand_t > 1.5:
+                first_hand_t = None      # 手离开画面超过 1.5 秒，倒计时重来
             cv2.putText(frame, "no hand / PnP failed - show palm, whole hand in frame",
                         (10, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (0, 0, 255), 2)
+
+        if start_count:
+            cv2.putText(frame, "COUNTING" if args.auto else "MANUAL",
+                        (10, 84), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 220, 0), 1)
 
         cv2.putText(frame, f"saved {len(samples)}/{args.frames}   [s]=save  [q]=finish",
                     (10, frame.shape[0] - 14), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 255, 255), 1)
@@ -207,16 +234,24 @@ def main():
         key = cv2.waitKey(1) & 0xFF
         if key in (ord("q"), 27):
             break
-        pressed = key in (ord("s"), ord("S"), 32, 13, 10)
+
+        if key == 32 and not start_count:
+            start_count = True
+            if first_hand_t is None:
+                first_hand_t = now
+            print("开始计数（空格）")
+            pressed = False
+        else:
+            pressed = key in (ord("s"), ord("S"), 32, 13, 10)
 
         if pressed and m is None:
             print("按键收到了，但这一帧没检测到手 / PnP 失败，没保存（把手放进画面、掌心朝镜头）")
         elif pressed and m is not None:
             samples.append(m)
             print(f"  保存 {len(samples)}/{args.frames}  wrist {m['wrist_z']:.0f}mm  rmse {m['rmse']:.1f}px")
-        elif args.auto and ready and time.time() - last_save >= args.interval:
+        elif args.auto and ready and now - last_save >= args.interval:
             samples.append(m)
-            last_save = time.time()
+            last_save = now
             print(f"  自动保存 {len(samples)}/{args.frames}  wrist {m['wrist_z']:.0f}mm  rmse {m['rmse']:.1f}px")
 
     cap.release()
