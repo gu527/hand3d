@@ -219,6 +219,12 @@ class Calibrator:
             cw, ch = self.image_size
             if (cw, ch) != (w, h):
                 sx, sy = w / float(cw), h / float(ch)
+                # 宽高比不同说明不是"同一相机换分辨率"，而是图被裁剪/拉伸过。
+                # 这时不能分别按 x/y 缩放（会把 fx/fy 的比例弄坏），只能按宽度等比缩放并警告。
+                if abs(sx - sy) / max(sx, sy) > 0.02:
+                    print(f"[calib] ⚠ 宽高比不一致 {cw}x{ch} -> {w}x{h}，按宽度等比缩放内参；"
+                          f"如果这张图被裁过，深度尺度会偏，别拿它当简历数字")
+                    sy = sx
                 K[0, 0] *= sx
                 K[0, 2] *= sx
                 K[1, 1] *= sy

@@ -25,8 +25,10 @@
      当简历数字。要写简历先跑 scripts/capture_calibrate.py 拿真实 K。
 """
 import argparse
+import ctypes
 import json
 import sys
+import time
 from pathlib import Path
 
 import cv2
@@ -62,6 +64,23 @@ def load_K(path, w, h):
         return K, c.dist, True
     print("[calib] ⚠ 无标定文件，用 0.87*W 估算内参；这个内参下量出的尺度不能当简历数字")
     return np.array([[0.87 * w, 0, w / 2], [0, 0.87 * w, h / 2], [0, 0, 1]], np.float64), None, False
+
+
+def bring_front(title):
+    """把 OpenCV 窗口提到最前并抢前台焦点。
+
+    cv2.waitKey 只能收到本窗口的键事件，窗口没焦点时按 s 完全没反应（不报错、不打印）。
+    这台机器上 nanWindow 默认不抢焦点，所以必须显式来一次。
+    """
+    try:
+        hwnd = ctypes.windll.user32.FindWindowW(None, title)
+        if not hwnd:
+            return False
+        ctypes.windll.user32.ShowWindow(hwnd, 5)
+        ctypes.windll.user32.SetForegroundWindow(hwnd)
+        return True
+    except Exception:
+        return False
 
 
 def measure(frame, detector, solver):
@@ -106,6 +125,8 @@ def main():
     ap.add_argument("--frames", type=int, default=30)
     ap.add_argument("--truth-mm", type=float, default=0)
     ap.add_argument("--calib")
+    ap.add_argument("--auto", action="store_true", help="自动累计：手稳住就自动存，不用按键")
+    ap.add_argument("--interval", type=float, default=0.15, help="自动模式的保存间隔(秒)")
     args = ap.parse_args()
 
     detector = HandKeypointDetector()
@@ -140,25 +161,70 @@ def main():
     K, dist, calibrated = load_K(args.calib, w, h)
     solver = HandPoseSolver(K, dist)
     samples = []
-    print(f"把手放到卷尺量好的位置，按 s 采样（目标 {args.frames} 帧），q 退出")
-    while cap.isOpened():
+
+    WIN = "verify real hand  (click here first, then s / space)"
+    cv2.namedWindow(WIN, cv2.WINDOW_NORMAL)
+    try:
+        cv2.setWindowProperty(WIN, cv2.WND_PROP_TOPMOST, 1)
+    except Exception:
+        pass
+    fronted = False
+    hist = []
+    last_save = 0.0
+
+    print(f"目标 {args.frames} 帧 | 卷尺真值 {args.truth_mm or '未给'} mm")
+    print("手动: 在窗口里按 s / 空格 / 回车 保存一帧，q 结束")
+    if args.auto:
+        print("自动: 手放稳后自动累计，不用按键，到目标帧数自动结束")
+
+    while len(samples) < args.frames:
         ok, frame = cap.read()
         if not ok:
             break
         m = measure(frame, detector, solver)
+        ready = False
         if m:
-            cv2.putText(frame, f"{m['wrist_z']:.0f}mm rmse={m['rmse']:.1f}px n={len(samples)}",
-                        (10, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
-        cv2.imshow("verify real hand", frame)
+            hist.append(m["wrist_z"])
+            hist = hist[-6:]
+            ready = len(hist) >= 6 and (max(hist) - min(hist)) <= 15.0
+            cv2.putText(frame, f"wrist {m['wrist_z']:.0f}mm  rmse {m['rmse']:.1f}px",
+                        (10, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.62, (0, 220, 0), 2)
+            if not ready:
+                cv2.putText(frame, "HOLD STEADY about 1 s", (10, 56),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 200, 255), 1)
+        else:
+            hist.clear()
+            cv2.putText(frame, "no hand / PnP failed - show palm, whole hand in frame",
+                        (10, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (0, 0, 255), 2)
+
+        cv2.putText(frame, f"saved {len(samples)}/{args.frames}   [s]=save  [q]=finish",
+                    (10, frame.shape[0] - 14), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 255, 255), 1)
+        cv2.imshow(WIN, frame)
+        if not fronted:
+            bring_front(WIN)
+            fronted = True
+
         key = cv2.waitKey(1) & 0xFF
-        if key == ord("q"):
+        if key in (ord("q"), 27):
             break
-        if key == ord("s") and m:
+        pressed = key in (ord("s"), ord("S"), 32, 13, 10)
+
+        if pressed and m is None:
+            print("按键收到了，但这一帧没检测到手 / PnP 失败，没保存（把手放进画面、掌心朝镜头）")
+        elif pressed and m is not None:
             samples.append(m)
+            print(f"  保存 {len(samples)}/{args.frames}  wrist {m['wrist_z']:.0f}mm  rmse {m['rmse']:.1f}px")
+        elif args.auto and ready and time.time() - last_save >= args.interval:
+            samples.append(m)
+            last_save = time.time()
+            print(f"  自动保存 {len(samples)}/{args.frames}  wrist {m['wrist_z']:.0f}mm  rmse {m['rmse']:.1f}px")
+
     cap.release()
     cv2.destroyAllWindows()
     if samples:
         report(samples, args.truth_mm, calibrated)
+    else:
+        print("一帧都没采到。检查: 手是否整个在画面内、掌心朝镜头、光够不够")
     return 0
 
 
