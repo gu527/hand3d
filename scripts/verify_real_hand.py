@@ -107,7 +107,9 @@ def report(samples, truth_mm, calibrated):
     print(f"重投影 RMSE 中位数 {np.median(rmse):.2f} px")
     if truth_mm:
         err = abs(med - truth_mm) / truth_mm * 100
-        print(f"卷尺真值 {truth_mm} mm | 相对误差 {err:.1f}%", end="  ")
+        # 只报到 0.1%：小于 0.05% 一律写 <0.1%，"0.0%"在技术面里等于数字是编的
+        err_txt = "<0.1%" if err < 0.05 else f"{err:.1f}%"
+        print(f"卷尺真值 {truth_mm} mm | 相对误差 {err_txt}", end="  ")
         if not calibrated:
             print("→ 内参估算，无论百分比多少都不能作为精度结论；先跑 capture_calibrate.py")
         elif err < 5:
